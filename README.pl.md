@@ -98,6 +98,38 @@ w webhookach jest podany w strefie Europe/Warsaw.
 
 Konfiguracja: `APACZKA_WEBHOOK_ENABLED`, `APACZKA_WEBHOOK_PATH` oraz `apaczka.webhook.middleware` (domyślnie `api`).
 
+## Testy w aplikacji
+
+`Apaczka::fake()` odpowiada na każdą metodę API przygotowaną kopertą odpowiedzi na endpointach sandbox i produkcji, więc
+w testach działa prawdziwy klient, podpisywanie zapytań i obiekty danych, bez połączenia z siecią. Asercje widzą tylko
+zapytania wysłane do Apaczki; metoda bez przygotowanej odpowiedzi kończy się kopertą błędu.
+
+```php
+use Beziworld\Apaczka\Facades\Apaczka;
+
+Apaczka::fake();   // zamówienie 123456 z listem 6800000000000, list przewozowy PDF, doręczenie w śledzeniu, jeden punkt
+Apaczka::fake(['tracking/*' => ['service' => 'InPost', 'data' => []]]);   // nadpisanie metody
+
+Apaczka::assertShipmentCreated(fn (array $order) => $order['service_id'] === 41);
+Apaczka::assertLabelRequested(123456);
+Apaczka::assertPickupOrdered();
+Apaczka::assertNothingSent();
+```
+
+## Niezawodność i diagnostyka
+
+- **Ponawianie:** błędy połączenia, HTTP 429 i 5xx metod tylko do odczytu (struktura usług, wycena, zamówienia, listy
+  przewozowe, kody nadania, godziny odbioru, punkty i śledzenie) są ponawiane z rosnącym opóźnieniem
+  (`APACZKA_RETRY_ATTEMPTS=3`, `APACZKA_RETRY_SLEEP=200` ms, `1` wyłącza). Koperty błędów są odpowiedzią API i nie są
+  ponawiane. `order_send/`, `cancel_order/`, `pickup/`, `batch_pickup/` i `turn_in/` nigdy nie są ponawiane.
+- **Logi:** `APACZKA_LOG_CHANNEL` wskazuje kanał logów, do którego trafia metoda, URL, status i czas każdego zapytania.
+  Treść, nagłówki, podpisy i dane dostępowe nigdy nie są logowane.
+- **Sprawdzenie połączenia:** `php artisan apaczka:ping` weryfikuje dane dostępowe i podpis zapytania metodą struktury
+  usług, tylko do odczytu.
+- **About:** `php artisan about` pokazuje środowisko, obecność danych dostępowych, ścieżkę webhooka i kanał logów.
+
+Zmiany statusów przychodzą przez webhook śledzenia opisany wyżej, więc pakiet nie potrzebuje komendy odpytującej.
+
 ## Błędy
 
 Apaczka odpowiada na każde wywołanie kodem HTTP 200, a wynik podaje w treści. Klient rzuca `ApiException` dla każdego

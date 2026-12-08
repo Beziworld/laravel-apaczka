@@ -41,4 +41,29 @@ return [
         'middleware' => ['api'],
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Retries and logging
+    |--------------------------------------------------------------------------
+    |
+    | Connection errors, HTTP 429 and 5xx responses of read-only methods
+    | (service structure, valuation, orders, waybills, dispatch codes, pickup
+    | hours, points and tracking) are retried with an exponential delay
+    | (attempts is the total number of tries, 1 disables retrying). Methods
+    | that create or change something are never retried.
+    |
+    | Set a log channel to record the method, URL, status and duration of
+    | every request. Bodies, headers and credentials are never logged.
+    |
+    */
+
+    'retry' => [
+        'attempts' => (int) env('APACZKA_RETRY_ATTEMPTS', 3),
+        'sleep' => (int) env('APACZKA_RETRY_SLEEP', 200),
+    ],
+
+    'log' => [
+        'channel' => env('APACZKA_LOG_CHANNEL'),
+    ],
+
 ];

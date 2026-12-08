@@ -10,24 +10,46 @@ use Beziworld\Apaczka\Data\Point;
 use Beziworld\Apaczka\Data\Tracking;
 use Beziworld\Apaczka\Exceptions\ApaczkaException;
 use Beziworld\Apaczka\Exceptions\ApiException;
+use Beziworld\Apaczka\Support\HttpLogger;
 use Beziworld\Apaczka\Support\Signature;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Psr\Log\LoggerInterface;
 
 /**
  * Apaczka.pl API v2 client.
  *
  * Every call is a signed form POST; the real outcome is the "status" field
  * of the response envelope, because the API always answers with HTTP 200.
- * Calls are never retried automatically: order_send/ is not idempotent.
+ *
+ * Connection errors, HTTP 429 and 5xx responses are retried only for the
+ * read-only methods listed in RETRYABLE_ROUTES. Methods that create or
+ * change something (order_send/, cancel_order/, pickup/, batch_pickup/,
+ * turn_in/) are sent exactly once, because they are not idempotent.
  */
 final class ApaczkaClient
 {
+    /**
+     * Route prefixes of read-only methods that are safe to repeat after a transient failure.
+     */
+    public const array RETRYABLE_ROUTES = [
+        'service_structure/',
+        'order_valuation/',
+        'order/',
+        'orders/',
+        'waybill/',
+        'dispatch_code/',
+        'pickup_hours/',
+        'points/',
+        'tracking/',
+    ];
+
     public function __construct(
         private readonly HttpFactory $http,
         private readonly ApaczkaConfig $config,
+        private readonly ?LoggerInterface $logger = null,
     ) {}
 
     public function config(): ApaczkaConfig
@@ -203,18 +225,27 @@ final class ApaczkaClient
         $request = json_encode($payload === [] ? new \stdClass() : $payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         $expires = CarbonImmutable::now()->addMinutes(10)->getTimestamp();
 
+        $pending = $this->http->createPendingRequest()
+            ->asForm()
+            ->acceptJson()
+            ->timeout($this->config->timeout)
+            ->withUserAgent('beziworld/laravel-apaczka');
+
+        if ($this->logger !== null) {
+            $pending->withMiddleware(HttpLogger::middleware($this->logger, 'Apaczka'));
+        }
+
+        if (self::isRetryable($route)) {
+            $pending = $this->config->retryPolicy()->apply($pending);
+        }
+
         try {
-            $response = $this->http->createPendingRequest()
-                ->asForm()
-                ->acceptJson()
-                ->timeout($this->config->timeout)
-                ->withUserAgent('beziworld/laravel-apaczka')
-                ->post($this->config->baseUrl() . $route, [
-                    'app_id' => $this->config->appId,
-                    'request' => $request,
-                    'expires' => $expires,
-                    'signature' => Signature::forRequest($this->config->appId, $this->config->appSecret, $route, $request, $expires),
-                ]);
+            $response = $pending->post($this->config->baseUrl() . $route, [
+                'app_id' => $this->config->appId,
+                'request' => $request,
+                'expires' => $expires,
+                'signature' => Signature::forRequest($this->config->appId, $this->config->appSecret, $route, $request, $expires),
+            ]);
         } catch (ConnectionException $exception) {
             throw ApiException::transport($route, $exception);
         }
@@ -232,6 +263,20 @@ final class ApaczkaClient
         }
 
         return is_array($body['response'] ?? null) ? $body['response'] : [];
+    }
+
+    /**
+     * Whether the route is a read-only method; the signature stays valid for ten minutes, so a retry reuses it.
+     */
+    private static function isRetryable(string $route): bool
+    {
+        foreach (self::RETRYABLE_ROUTES as $prefix) {
+            if (str_starts_with($route, $prefix)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

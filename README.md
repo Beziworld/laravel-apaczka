@@ -98,6 +98,43 @@ Europe/Warsaw time.
 
 Configuration: `APACZKA_WEBHOOK_ENABLED`, `APACZKA_WEBHOOK_PATH`, and `apaczka.webhook.middleware` (default `api`).
 
+## Testing your application
+
+`Apaczka::fake()` answers every API method with a canned response envelope on the sandbox and production endpoints,
+so the real client, its request signing and its data objects run in your tests without network access. Assertions see
+only requests sent to Apaczka; a method without a canned response fails with an error envelope.
+
+```php
+use Beziworld\Apaczka\Facades\Apaczka;
+
+Apaczka::fake();   // order 123456 with waybill 6800000000000, PDF waybill, delivered tracking, one point
+Apaczka::fake(['tracking/*' => ['service' => 'InPost', 'data' => []]]);   // override a method
+
+$this->post('/orders/1001/ship');
+
+Apaczka::assertShipmentCreated(fn (array $order) => $order['service_id'] === 41);
+Apaczka::assertLabelRequested(123456);
+Apaczka::assertPickupOrdered();
+Apaczka::assertSentCount(3);
+Apaczka::assertNothingSent();
+```
+
+## Reliability and diagnostics
+
+- **Retries:** connection errors, HTTP 429 and 5xx responses of read-only methods (service structure, valuation,
+  orders, waybills, dispatch codes, pickup hours, points and tracking) are retried with an exponential delay
+  (`APACZKA_RETRY_ATTEMPTS=3`, `APACZKA_RETRY_SLEEP=200` ms, `1` disables it). Error envelopes are answers, not
+  transient failures, and are not repeated. `order_send/`, `cancel_order/`, `pickup/`, `batch_pickup/` and `turn_in/`
+  are never retried.
+- **Logging:** set `APACZKA_LOG_CHANNEL` to a log channel to record the method, URL, status and duration of every
+  request. Bodies, headers, signatures and credentials are never logged.
+- **Health check:** `php artisan apaczka:ping` verifies the credentials and the request signature with the read-only
+  service structure method.
+- **About:** `php artisan about` shows the environment, whether the credentials are set, the webhook path and the log
+  channel.
+
+Status changes arrive through the push tracking webhook above, so the package needs no polling command.
+
 ## Errors
 
 Apaczka answers every call with HTTP 200 and reports the outcome in the body. The client throws `ApiException` for
